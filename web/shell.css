@@ -6,8 +6,9 @@ button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:4
 button:disabled,input:disabled{opacity:.5;cursor:default}
 header{height:48px;display:flex;align-items:center;gap:4px;border-bottom:1px solid #fff;padding:0 8px;background:#000}
 header button{width:40px;min-width:40px;height:44px;padding:3px 8px;border:0;background:none;font-size:24px}
-.navigation{display:flex;align-items:center;gap:0;flex-shrink:0}
-.navigation button{display:flex;align-items:center;justify-content:center;flex-shrink:0;width:26px;min-width:26px;height:44px;padding:0;line-height:0}
+.navigation{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.navigation button{display:flex;align-items:center;justify-content:center;flex-shrink:0;width:30px;min-width:30px;height:30px;padding:0;border-radius:50%;background:#222;line-height:0}
+.navigation button:active:not(:disabled){background:#444}
 .navigation svg{display:block;flex-shrink:0;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .site-title{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:8px}
 #site-icon{width:22px;height:22px;object-fit:contain;flex-shrink:0;filter:grayscale(1)}
