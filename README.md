@@ -1,6 +1,13 @@
 # BarrenBox
 
-An Android browser for single-file HTML apps, with separate storage and permissions for each app. Requires Android 8.0 or newer.
+A minimalist micro Android browser for single-file local HTML apps, with separate storage and permissions for each app.
+I basically wanted an Electron-esque app launcher for android, so I made one. c:
+
+Requires Android 8.0 or newer.
+
+<img width="622" height="1244" alt="image" src="https://github.com/user-attachments/assets/1dcb0adc-a507-4831-aab2-da09dec78e64" />
+<img width="622" height="1244" alt="image" src="https://github.com/user-attachments/assets/0bf1be08-6fdd-4d48-a15b-67da2ad5f3d5" />
+
 
 ## Build
 
