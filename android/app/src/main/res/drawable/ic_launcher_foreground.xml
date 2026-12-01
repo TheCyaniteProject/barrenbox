@@ -1,0 +1,7 @@
+<!-- The source logo occupies ~60% of icon.png. Scale it into the adaptive
+     icon's safe zone instead of letting launchers shrink a legacy bitmap. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="9.26%" android:insetTop="9.26%"
+    android:insetRight="9.26%" android:insetBottom="9.26%">
+    <bitmap android:src="@drawable/launcher_art" android:gravity="fill" android:filter="true"/>
+</inset>
