@@ -1,6 +1,6 @@
 {
   "name": "barrenbox",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Single-file HTML apps in Android WebView",
   "scripts": {

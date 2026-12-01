@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "dev.barrenbox"
     compileSdk = 35
-    defaultConfig { applicationId = "dev.barrenbox"; minSdk = 26; targetSdk = 35; versionCode = 8; versionName = "0.5.0" }
+    defaultConfig { applicationId = "dev.barrenbox"; minSdk = 26; targetSdk = 35; versionCode = 9; versionName = "0.5.1" }
     sourceSets["main"].assets.srcDir("../../web")
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/brandingAssets"))
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/brandingRes"))
