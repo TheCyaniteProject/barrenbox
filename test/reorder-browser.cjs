@@ -10,7 +10,8 @@ test('real touch input reorders, persists across reload, preserves settings and 
   const server=http.createServer(async(req,res)=>{try{
     if(req.url==='/host'){
       let raw='';for await(const chunk of req)raw+=chunk;const q=JSON.parse(raw);let result=null;
-      if(q.method==='list')result=JSON.parse(await fs.readFile(library,'utf8'));
+      if(q.method==='documentsGrants'||q.method==='errorsList')result=[];
+      else if(q.method==='list')result=JSON.parse(await fs.readFile(library,'utf8'));
       else if(q.method==='reorder'){
         const items=JSON.parse(await fs.readFile(library,'utf8'));const byId=new Map(items.map(item=>[item.id,item]));
         assert.equal(q.args.ids.length,items.length);assert.equal(new Set(q.args.ids).size,items.length);

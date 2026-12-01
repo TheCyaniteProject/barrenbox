@@ -28,16 +28,28 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var cleaner: SiteDataCleaner
     private lateinit var root: File
+    private lateinit var documents: DocumentsBridge
+    private lateinit var sensors: PhoneSensors
+    private lateinit var errors: ErrorLog
+    private val operations = Executors.newSingleThreadExecutor()
+    @Volatile private var activeAppId: String? = null
+    @Volatile private var activeEpoch = -1
+    @Volatile private var activeClient: String? = null
+    private var exportRequest: Int? = null
+    private val featureQueue = java.util.ArrayDeque<() -> Unit>()
+    private var featureBusy = false
+    private var featureDialog: AlertDialog? = null
+    private val nativePermissionQueue = java.util.ArrayDeque<Pair<List<String>, () -> Unit>>()
     private var apps = JSONArray()
     private val iconDownloads = Executors.newFixedThreadPool(2)
     private val attemptedIcons = mutableSetOf<String>()
-    private var destroyed = false
+    @Volatile private var destroyed = false
     private var navigationSession: Int? = null
     private var importRequest: Int? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var permissionCallback: (() -> Unit)? = null
     private val shell = "https://shell.invalid/index.html"
-    private val permissionNames = setOf("camera", "microphone", "location", "clipboard")
+    private val permissionNames = setOf("camera", "microphone", "location", "clipboard", "documents", "sensors")
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -53,6 +65,12 @@ class MainActivity : Activity() {
         root = File(filesDir, "apps").apply { mkdirs() }
         val library = File(root, "library.json")
         if (library.exists()) apps = JSONArray(library.readText())
+        documents = DocumentsBridge(this, root)
+        errors = ErrorLog(root)
+        sensors = PhoneSensors(this) { event ->
+            if (!destroyed && event.optString("appId") == activeAppId && event.optInt("epoch") == activeEpoch && event.optString("client") == activeClient)
+                web.evaluateJavascript("window.sensorSamples($event)", null)
+        }
         cleaner = SiteDataCleaner(this)
         cleaner.purgeRetired()
         web = WebView(this)
@@ -104,7 +122,7 @@ class MainActivity : Activity() {
                     } else {
                         val item = appForOrigin(uri.toString()) ?: error("App not found")
                         if (name == "runtime.js") {
-                            bytes = assets.open("runtime.js").use { it.readBytes() }; type = "text/javascript"
+                            bytes = ("window.__barrenboxEpoch=$activeEpoch;\n" + assets.open("runtime.js").bufferedReader().use { it.readText() }).toByteArray(); type = "text/javascript"
                         } else {
                             require(name == "index.html")
                             val html = File(directory(item), "index.html").readText().replace(Regex("<!doctype[^>]*>", RegexOption.IGNORE_CASE), "")
@@ -121,26 +139,22 @@ class MainActivity : Activity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 val item = appForOrigin(request.origin.toString())
-                val resources = request.resources.filter { resource -> when (resource) {
-                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> enabled(item, "camera")
-                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> enabled(item, "microphone")
-                    else -> false
-                } }
-                val native = resources.mapNotNull { when (it) {
-                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
-                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+                val epoch = activeEpoch
+                if (item == null || item.getString("id") != activeAppId) { request.deny(); return }
+                val names = request.resources.mapNotNull { when (it) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
                     else -> null
-                } }
-                ensurePermissions(native) {
-                    val granted = resources.filter { checkSelfPermission(if (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE) Manifest.permission.CAMERA else Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
-                    if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+                } }.distinct()
+                if (names.isEmpty() || names.size != request.resources.size) { request.deny(); return }
+                requestFeatures(item, names, { isCurrent(item.getString("id"), epoch) }) { allowed ->
+                    runCatching { if (allowed) request.grant(request.resources) else request.deny() }
                 }
             }
             override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
-                if (!enabled(appForOrigin(origin), "location")) { callback.invoke(origin, false, false); return }
-                ensurePermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
-                    callback.invoke(origin, checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED, false)
-                }
+                val item = appForOrigin(origin); val epoch = activeEpoch
+                if (item == null || item.getString("id") != activeAppId) { callback.invoke(origin, false, false); return }
+                requestFeatures(item, listOf("location"), { isCurrent(item.getString("id"), epoch) }) { allowed -> callback.invoke(origin, allowed, false) }
             }
             override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
                 AlertDialog.Builder(this@MainActivity).setMessage(message).setPositiveButton("OK") { _, _ -> result.confirm() }.setOnCancelListener { result.cancel() }.show(); return true
@@ -195,16 +209,98 @@ class MainActivity : Activity() {
     private fun publishNavigation() {
         if (!destroyed && navigationSession != null) web.evaluateJavascript("window.updateNavigation(${navigationState()})", null)
     }
-    private fun reply(id: Int, value: Any? = null, error: String? = null) {
+    private fun reply(id: Int, value: Any? = null, error: String? = null, errorName: String = "Error") {
+        if (destroyed) return
         val result = if (value == null) "null" else if (value is String) JSONObject.quote(value) else value.toString()
-        web.evaluateJavascript("window.hostReply($id,$result,${error?.let { JSONObject.quote(it) } ?: "null"})", null)
+        web.evaluateJavascript("window.hostReply($id,$result,${error?.let { JSONObject().put("name", errorName).put("message", it).toString() } ?: "null"})", null)
+    }
+    private fun isCurrent(id: String, epoch: Int, client: String? = null) = !destroyed && activeAppId == id && activeEpoch == epoch && (client == null || activeClient == client)
+    private fun hasFeature(item: JSONObject, name: String): Boolean {
+        if (!enabled(item, name)) return false
+        return when (name) {
+            "camera" -> checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            "microphone" -> checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            "location" -> checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            else -> true
+        }
+    }
+    private fun nextFeature() { if (!featureBusy && featureQueue.isNotEmpty() && !destroyed) { featureBusy = true; featureQueue.removeFirst().invoke() } }
+    private fun requestFeatures(item: JSONObject, names: List<String>, valid: () -> Boolean, done: (Boolean) -> Unit) {
+        featureQueue.add {
+            fun finish(allowed: Boolean) {
+                featureDialog = null
+                if (!allowed || !valid()) { done(false); featureBusy = false; nextFeature(); return }
+                val native = names.flatMap { when (it) {
+                    "camera" -> listOf(Manifest.permission.CAMERA)
+                    "microphone" -> listOf(Manifest.permission.RECORD_AUDIO)
+                    "location" -> if (hasFeature(item, "location")) emptyList() else listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                    else -> emptyList()
+                } }.distinct()
+                ensurePermissions(native) {
+                    done(valid() && names.all { hasFeature(item, it) }); featureBusy = false; nextFeature()
+                }
+            }
+            if (!valid()) finish(false)
+            else {
+                val missing = names.filter { !enabled(item, it) }
+                if (missing.isEmpty()) finish(true)
+                else featureDialog = AlertDialog.Builder(this).setTitle(item.getString("title"))
+                    .setMessage("Allow this HTML app to use ${missing.joinToString(", ")}?" + if ("documents" in missing) " You will choose the files or folders it can read or modify." else "")
+                    .setPositiveButton("Allow") { _, _ ->
+                        if (valid()) {
+                            try { missing.forEach { item.getJSONObject("permissions").put(it, true) }; persist(); web.evaluateJavascript("window.permissionsChanged(${JSONObject.quote(item.getString("id"))},${item.getJSONObject("permissions")})", null); finish(true) }
+                            catch (_: Exception) { finish(false) }
+                        } else finish(false)
+                    }.setNegativeButton("Deny") { _, _ -> finish(false) }.setOnCancelListener { finish(false) }.show()
+            }
+        }
+        nextFeature()
+    }
+    private fun failure(id: Int, error: Throwable) {
+        val kind = when (error) { is BridgeError -> error.kind; is SecurityException -> "NotAllowedError"; is java.io.FileNotFoundException -> "NotFoundError"; is IllegalArgumentException -> "TypeError"; else -> "Error" }
+        reply(id, error = error.message ?: "Operation failed", errorName = kind)
+    }
+    private fun exportDocs(requestId: Int) {
+        if (exportRequest != null) throw BridgeError("InvalidStateError", "An export is already open")
+        AlertDialog.Builder(this).setTitle("Export bridge documentation?").setMessage("Save the available HTML APIs and examples as a Markdown (.md) file.")
+            .setPositiveButton("Export") { _, _ ->
+                exportRequest = requestId
+                try { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "text/markdown"; putExtra(Intent.EXTRA_TITLE, "BarrenBox-bridges.md") }, 42) }
+                catch (error: Exception) { exportRequest = null; failure(requestId, error) }
+            }.setNegativeButton("Cancel") { _, _ -> reply(requestId) }.setOnCancelListener { reply(requestId) }.show()
     }
     inner class Bridge {
-        fun invoke(requestId: Int, method: String, json: String) {
+        fun invoke(requestId: Int, method: String, json: String, authorized: Boolean = false) {
             runOnUiThread {
                 try {
                     val args = JSONObject(json)
+                    val appMethods = setOf("write", "read", "files", "delete", "clipboardRead", "clipboardWrite", "permissionsHas", "permissionsRequest", "sensorList", "sensorWatch", "sensorStop", "sensorStopAll", "runtimeReady", "runtimeStop", "errorsReport")
+                    if (method in appMethods || (method.startsWith("documents") && method !in setOf("documentsGrants", "documentsRevoke")) || (args.has("epoch") && method != "appActivate")) {
+                        val id = args.getString("id"); val epoch = args.getInt("epoch"); val client = args.getString("client")
+                        if (!isCurrent(id, epoch, if (method in setOf("runtimeReady", "runtimeStop")) null else client)) throw BridgeError("AbortError", "The requesting app is no longer active")
+                    }
+                    val feature = when {
+                        method in setOf("clipboardRead", "clipboardWrite") -> "clipboard"
+                        method == "sensorWatch" -> "sensors"
+                        method.startsWith("documents") && method !in setOf("documentsGrants", "documentsRevoke") -> "documents"
+                        else -> null
+                    }
+                    if (feature != null && !authorized) {
+                        val item = find(args.getString("id")); val epoch = args.getInt("epoch"); val client = args.getString("client")
+                        requestFeatures(item, listOf(feature), { isCurrent(item.getString("id"), epoch, client) }) { allowed ->
+                            if (allowed) invoke(requestId, method, json, true) else failure(requestId, BridgeError("NotAllowedError", "Access to $feature was denied"))
+                        }
+                        return@runOnUiThread
+                    }
                     when (method) {
+                        "appActivate" -> {
+                            val id = args.getString("id"); find(id); sensors.stopAll(); activeAppId = id; activeEpoch = args.getInt("epoch"); activeClient = null; reply(requestId, true)
+                        }
+                        "runtimeReady" -> {
+                            val client = args.getString("client"); if (activeClient != client) sensors.stopAll(); activeClient = client; reply(requestId, true)
+                        }
+                        "runtimeStop" -> { sensors.stopAll(args.getString("id"), args.getString("client")); reply(requestId, true) }
+                        "exportDocs" -> exportDocs(requestId)
                         "list" -> {
                             val result = JSONArray()
                             var migrated = false
@@ -236,7 +332,7 @@ class MainActivity : Activity() {
                             reply(requestId, JSONObject().put("session", navigationSession).put("back", false).put("forward", false))
                             web.post { publishNavigation() }
                         }
-                        "navigationEnd" -> { navigationSession = null; web.clearHistory(); reply(requestId, true) }
+                        "navigationEnd" -> { navigationSession = null; sensors.stopAll(); activeAppId = null; activeClient = null; activeEpoch = -1; web.clearHistory(); reply(requestId, true) }
                         "navigationState", "navigate" -> {
                             check(navigationSession == args.getInt("session")) { "Navigation session ended" }
                             if (method == "navigate") {
@@ -258,8 +354,30 @@ class MainActivity : Activity() {
                             when (method) {
                                 "permission" -> {
                                     val name = args.getString("permission"); require(name in permissionNames)
-                                    item.getJSONObject("permissions").put(name, args.getBoolean("enabled")); persist(); reply(requestId, true)
+                                    item.getJSONObject("permissions").put(name, args.getBoolean("enabled")); persist()
+                                    if (name == "sensors" && !args.getBoolean("enabled")) sensors.stopAll(item.getString("id"), error = "Sensor access was revoked")
+                                    reply(requestId, true)
                                 }
+                                "permissionsHas" -> { val name = args.getString("name"); require(name in permissionNames); reply(requestId, hasFeature(item, name)) }
+                                "permissionsRequest" -> {
+                                    val name = args.getString("name"); require(name in permissionNames)
+                                    requestFeatures(item, listOf(name), { isCurrent(item.getString("id"), args.getInt("epoch"), args.getString("client")) }) { reply(requestId, it) }
+                                }
+                                "sensorList" -> reply(requestId, sensors.list())
+                                "sensorWatch" -> reply(requestId, sensors.watch(item.getString("id"), args.getInt("epoch"), args.getString("client"), args.getString("sensor"), args.optDouble("rateHz", 50.0)))
+                                "sensorStop" -> reply(requestId, sensors.stop(item.getString("id"), args.getString("watchId")))
+                                "sensorStopAll" -> { sensors.stopAll(item.getString("id"), args.getString("client")); reply(requestId, true) }
+                                "documentsOpen", "documentsSave", "documentsFolder", "documentsRead", "documentsWrite", "documentsList", "documentsCreateFile", "documentsCreateDirectory", "documentsRemove", "documentsRevoke", "documentsGrants" -> {
+                                    val id = item.getString("id")
+                                    val valid = if (args.has("epoch")) { { isCurrent(id, args.getInt("epoch"), args.getString("client")) } } else { { !destroyed } }
+                                    documents.call(id, method, args, valid) { value, error -> if (error == null) reply(requestId, value) else failure(requestId, error) }
+                                }
+                                "errorsReport" -> {
+                                    val entry = errors.report(item.getString("id"), args); reply(requestId, entry)
+                                    if (args.optBoolean("show", false)) AlertDialog.Builder(this@MainActivity).setTitle(item.getString("title") + ": " + entry.getString("name")).setMessage(entry.getString("message")).setPositiveButton("OK", null).show()
+                                }
+                                "errorsList" -> reply(requestId, errors.list(item.getString("id")))
+                                "errorsClear" -> { errors.clear(item.getString("id")); reply(requestId, true) }
                                 "clipboardRead", "clipboardWrite" -> {
                                     check(enabled(item, "clipboard")) { "Enable Clipboard in this app's permissions" }
                                     val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -280,6 +398,7 @@ class MainActivity : Activity() {
                                 "delete" -> { check(savedFile(item, args.getString("name")).delete()) { "File not found" }; reply(requestId, true) }
                                 "clear", "remove" -> {
                                     val previousOrigin = origin(item)
+                                    sensors.stopAll(item.getString("id")); documents.revokeAll(item.getString("id")); errors.clear(item.getString("id"))
                                     cleaner.clear(previousOrigin) {
                                         try {
                                             GeolocationPermissions.getInstance().clear(previousOrigin)
@@ -300,23 +419,40 @@ class MainActivity : Activity() {
                             }
                         }
                     }
-                } catch (e: Exception) { reply(requestId, error = e.message ?: "Operation failed") }
+                } catch (e: Exception) { failure(requestId, e) }
             }
         }
     }
     private fun ensurePermissions(names: List<String>, done: () -> Unit) {
+        nativePermissionQueue.add(names to done); nextNativePermission()
+    }
+    private fun nextNativePermission() {
+        if (permissionCallback != null || nativePermissionQueue.isEmpty() || destroyed) return
+        val (names, done) = nativePermissionQueue.removeFirst()
         val missing = names.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) { done(); return }
-        if (permissionCallback != null) { done(); return }
+        if (missing.isEmpty()) { done(); nextNativePermission(); return }
         permissionCallback = done; requestPermissions(missing.toTypedArray(), 3)
     }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
-        if (code == 3) { val done = permissionCallback; permissionCallback = null; done?.invoke() }
+        if (code == 3) { val done = permissionCallback; permissionCallback = null; done?.invoke(); nextNativePermission() }
     }
     @Deprecated("Uses the platform document picker")
     override fun onActivityResult(code: Int, result: Int, intent: Intent?) {
         super.onActivityResult(code, result, intent)
+        if (code == DocumentsBridge.PICKER) { documents.onResult(result, intent); return }
+        if (code == 42) {
+            val request = exportRequest ?: return; exportRequest = null
+            if (result != RESULT_OK || intent?.data == null) { reply(request); return }
+            val uri = intent.data!!
+            operations.execute {
+                try {
+                    contentResolver.openOutputStream(uri, "wt")?.use { output -> assets.open("BRIDGES.md").use { it.copyTo(output) } } ?: error("Could not open the selected destination")
+                    runOnUiThread { if (!destroyed) reply(request, true) }
+                } catch (error: Exception) { runOnUiThread { if (!destroyed) failure(request, error) } }
+            }
+            return
+        }
         if (code == 2) { fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, intent)); fileCallback = null; return }
         if (code != 1) return
         val request = importRequest ?: return; importRequest = null
@@ -337,8 +473,8 @@ class MainActivity : Activity() {
         } catch (e: Exception) { reply(request, error = e.message ?: "Import failed") }
     }
     @Deprecated("Platform back navigation")
-    override fun onBackPressed() { web.evaluateJavascript("if(document.getElementById('settings').open){if(!managementBusy)document.getElementById('settings').close()}else if(!document.getElementById('app').hidden){stopApp()}else{'exit'}") { result -> if (result == "\"exit\"") finish() } }
-    override fun onPause() { super.onPause(); web.onPause(); CookieManager.getInstance().flush() }
-    override fun onResume() { super.onResume(); if (::web.isInitialized) web.onResume() }
-    override fun onDestroy() { destroyed = true; iconDownloads.shutdownNow(); cleaner.close(); web.destroy(); super.onDestroy() }
+    override fun onBackPressed() { web.evaluateJavascript("if(document.getElementById('error-log').open){document.getElementById('error-log').close()}else if(document.getElementById('settings').open){if(!managementBusy)document.getElementById('settings').close()}else if(!document.getElementById('app').hidden){stopApp()}else{'exit'}") { result -> if (result == "\"exit\"") finish() } }
+    override fun onPause() { super.onPause(); if (::sensors.isInitialized) sensors.pause(); web.onPause(); CookieManager.getInstance().flush() }
+    override fun onResume() { super.onResume(); if (::web.isInitialized) web.onResume(); if (::sensors.isInitialized) sensors.resume() }
+    override fun onDestroy() { destroyed = true; featureDialog?.dismiss(); featureQueue.clear(); nativePermissionQueue.clear(); sensors.close(); documents.close(); operations.shutdownNow(); iconDownloads.shutdownNow(); cleaner.close(); web.destroy(); super.onDestroy() }
 }

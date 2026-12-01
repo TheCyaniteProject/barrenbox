@@ -44,3 +44,9 @@ input[type=checkbox]:checked::after{content:'';position:absolute;left:6px;top:2p
 .app-icon.held{outline:2px solid #fff;outline-offset:4px}
 .app-icon.drag-source{opacity:.25}
 .drag-ghost{position:fixed;top:0;left:0;z-index:100;pointer-events:none;opacity:.95;outline:2px solid #fff;outline-offset:3px;will-change:transform}
+
+#brand-logo{touch-action:pan-y;-webkit-touch-callout:none;user-select:none}
+.grant{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #fff}
+.grant span{min-width:0;overflow-wrap:anywhere}
+#error-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;font-size:12px}
+#show-errors{display:block;width:100%;margin-top:12px}

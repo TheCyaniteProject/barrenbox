@@ -49,3 +49,12 @@ function bindAppGesture(button, launch, settings, reorder = {}) {
     }
   });
 }
+
+function bindLogoHold(logo,action){
+  let timer=null,start=null;
+  const cancel=()=>{clearTimeout(timer);timer=null;start=null;};
+  logo.addEventListener('pointerdown',event=>{if(!event.isPrimary||event.button!==0)return;cancel();start={x:event.clientX,y:event.clientY};timer=setTimeout(()=>{cancel();action();},700);});
+  logo.addEventListener('pointermove',event=>{if(start && Math.hypot(event.clientX-start.x,event.clientY-start.y)>10)cancel();});
+  for(const name of ['pointerup','pointercancel','pointerleave'])logo.addEventListener(name,cancel);
+  logo.addEventListener('contextmenu',event=>event.preventDefault());
+}

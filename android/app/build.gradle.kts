@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "dev.barrenbox"
     compileSdk = 35
-    defaultConfig { applicationId = "dev.barrenbox"; minSdk = 26; targetSdk = 35; versionCode = 10; versionName = "0.5.2" }
+    defaultConfig { applicationId = "dev.barrenbox"; minSdk = 26; targetSdk = 35; versionCode = 11; versionName = "0.6.0" }
     sourceSets["main"].assets.srcDir("../../web")
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/brandingAssets"))
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/brandingRes"))
@@ -19,6 +19,7 @@ val prepareBranding by tasks.registering(Sync::class) {
 }
 val prepareUiBranding by tasks.registering(Copy::class) {
     from(rootProject.file("../icon2.png"))
+    from(rootProject.file("../BRIDGES.md"))
     into(layout.buildDirectory.dir("generated/brandingAssets"))
 }
 tasks.named("preBuild").configure { dependsOn(prepareBranding, prepareUiBranding) }

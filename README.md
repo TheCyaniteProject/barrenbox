@@ -39,7 +39,7 @@ The script builds, installs, and launches the app, and copies `examples/scratchp
 - Tap **+** to import `.html` or `.htm` files. Imports are independent copies of the originals.
 - Hold and drag an icon to rearrange apps. Order is saved automatically.
 - Hold and release without moving to manage permissions, clear data, or remove an app.
-- Camera, microphone, location, and clipboard permissions start disabled. Android system permissions must also be granted when requested.
+- Camera, microphone, location, clipboard, files/folders, and phone sensors can request per-app access when needed. Denials are returned to the HTML app. Android may also request system permission.
 
 ## Writing apps
 
@@ -81,3 +81,7 @@ npm run check
 Browser checks: `npm run test:webcontent` and `npm run test:reorder`. Set `BARRENBOX_CHROME` to your Chrome/Chromium executable if needed.
 
 Inspect debug WebViews through Chrome's `chrome://inspect/#devices` with USB debugging enabled.
+
+## Native bridges
+
+See [BRIDGES.md](BRIDGES.md) for the file/folder picker, sensor streaming, permission requests, error reporting, and existing APIs. Hold the BarrenBox logo to export this reference as `.md` from the app. Use `examples/bridge-lab.html` to exercise the new bridges. Each app's settings includes document-grant revocation and an error log.

@@ -1,0 +1,28 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bridge Lab</title><style>
+:root{color-scheme:dark;font:16px system-ui;background:#000;color:#fff}body{margin:20px;max-width:700px}button,select,textarea{font:inherit;color:#fff;background:#161616;border:1px solid #888;border-radius:8px;padding:10px;margin:4px 0}textarea{box-sizing:border-box;width:100%;min-height:100px}button{margin-right:5px}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto}section{border-top:1px solid #555;margin-top:20px;padding-top:12px}video{width:100%;max-height:180px}
+</style></head><body><h1>Bridge Lab</h1><p>Cancel or deny a request to check the returned response.</p><p id="status" role="status">Ready</p>
+<section><h2>Files & folders</h2><textarea id="text">Hello from BarrenBox.</textarea><div><button id="open">Open text file</button><button id="save">Save as</button><button id="folder">Choose folder</button><button id="create">Create file in folder</button><button id="grants">Remembered grants</button></div><pre id="documents"></pre></section>
+<section><h2>Phone sensors</h2><button id="discover">Discover sensors</button><select id="sensor"></select><button id="start">Start</button><button id="stop">Stop</button><pre id="reading"></pre></section>
+<section><h2>Permissions</h2><select id="permission"><option>camera</option><option>microphone</option><option>location</option><option>clipboard</option><option>documents</option><option>sensors</option></select><button id="request">Request access</button><button id="camera">Use camera</button><button id="mic">Use mic</button><button id="gps">Get location</button><button id="media-stop">Stop media</button><video id="video" autoplay muted playsinline></video></section>
+<section><h2>Errors</h2><button id="report">Log & display example error</button><button id="throw">Throw uncaught error</button><button id="logs">Read error log</button><pre id="errors"></pre></section>
+<script>
+const $=id=>document.getElementById(id);let folder=null,watch=null,media=null;
+function show(value){$('status').textContent=typeof value==='string'?value:JSON.stringify(value);}
+const run=fn=>async()=>{try{await fn();}catch(error){show(error.name+': '+error.message);}};
+$('open').onclick=run(async()=>{const file=await barrenbox.documents.openFile({mimeType:'text/*'});if(!file)return show('Picker canceled (null)');$('text').value=await barrenbox.documents.readText(file);show('Opened '+file.name);});
+$('save').onclick=run(async()=>{const file=await barrenbox.documents.saveFile({name:'bridge-test.txt',mimeType:'text/plain'});if(!file)return show('Picker canceled (null)');await barrenbox.documents.writeText(file,$('text').value);show('Saved '+file.name);});
+$('folder').onclick=run(async()=>{folder=await barrenbox.documents.openFolder();if(!folder)return show('Picker canceled (null)');$('documents').textContent=JSON.stringify(await barrenbox.documents.list(folder),null,2);show('Folder selected: '+folder.name);});
+$('create').onclick=run(async()=>{if(!folder)return show('Choose a folder first');const file=await barrenbox.documents.createFile(folder,'bridge-test-'+Date.now()+'.txt');await barrenbox.documents.writeText(file,$('text').value);show('Created '+file.name);});
+$('grants').onclick=run(async()=>{$('documents').textContent=JSON.stringify(await barrenbox.documents.grants(),null,2);});
+$('discover').onclick=run(async()=>{const sensors=await barrenbox.sensors.list();$('sensor').replaceChildren();for(const item of sensors){const option=document.createElement('option');option.value=item.id;option.textContent=item.type+' · '+item.name;$('sensor').append(option);}show(sensors.length+' sensors available');});
+$('start').onclick=run(async()=>{if(watch)await watch.stop();watch=await barrenbox.sensors.watch($('sensor').value,{rateHz:50},sample=>$('reading').textContent=JSON.stringify(sample,null,2),error=>show(error.name+': '+error.message));show('Streaming');});
+$('stop').onclick=run(async()=>{await barrenbox.sensors.stopAll();watch=null;show('Stopped');});
+$('request').onclick=run(async()=>show('Access request returned '+await barrenbox.permissions.request($('permission').value)));
+function stopMedia(){media?.getTracks().forEach(track=>track.stop());media=null;$('video').srcObject=null;}
+async function startMedia(options){stopMedia();media=await navigator.mediaDevices.getUserMedia(options);$('video').srcObject=media;show('Media started');}
+$('camera').onclick=run(()=>startMedia({video:true}));$('mic').onclick=run(()=>startMedia({audio:true}));$('media-stop').onclick=()=>{stopMedia();show('Media stopped');};
+$('gps').onclick=()=>navigator.geolocation.getCurrentPosition(position=>show({latitude:position.coords.latitude,longitude:position.coords.longitude}),error=>show('Location error '+error.code+': '+error.message));
+$('report').onclick=run(async()=>{await barrenbox.errors.report(new Error('Example report from Bridge Lab'),{show:true,source:'test button'});show('Error logged');});
+$('throw').onclick=()=>{throw new Error('Example uncaught error from Bridge Lab');};
+$('logs').onclick=run(async()=>{$('errors').textContent=JSON.stringify(await barrenbox.errors.list(),null,2);});
+</script></body></html>

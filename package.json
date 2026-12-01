@@ -1,6 +1,6 @@
 {
   "name": "barrenbox",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "description": "Single-file HTML apps in Android WebView",
   "scripts": {
@@ -9,6 +9,7 @@
     "android:build": "cd android && ./gradlew assembleDebug",
     "android:run": "bash scripts/run-android.sh",
     "test:webcontent": "node --test test/webcontent-browser.cjs",
-    "test:reorder": "node --test test/reorder-browser.cjs"
+    "test:reorder": "node --test test/reorder-browser.cjs",
+    "test:bridges": "node --test test/bridges-browser.cjs"
   }
 }
